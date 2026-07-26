@@ -1,0 +1,14 @@
+{
+  "name": "gcr-data-reconciliation",
+  "version": "1.0.0",
+  "description": "Read-only API that connects to every legacy GCR Supabase project and reconciles it against the live cyber check database. Never writes anywhere.",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node server.js"
+  },
+  "dependencies": {
+    "@supabase/supabase-js": "^2.45.0",
+    "express": "^4.19.2"
+  }
+}
