@@ -19,65 +19,72 @@ app.use((req, res, next) => {
 
 app.get('/health', (req, res) => res.json({ ok: true }));
 
-// GET /sources — which legacy projects are wired up vs. missing env vars.
-// Never touches a database — pure env-var introspection.
+// GET /sources — which legacy projects are wired up vs. missing env vars,
+// plus every table connected for each (not just the identity table).
 app.get('/sources', (req, res) => {
   const { ready, notConfigured } = configuredSources();
   res.json({
-    configured: ready.map(r => ({ key: r.key, label: r.cfg.label })),
-    not_configured: notConfigured,
+    configured: ready.map(r => ({
+      key: r.key,
+      label: r.cfg.label,
+      identity_table: r.cfg.identity.table,
+      tables: r.cfg.tables,
+    })),
+    not_configured: notConfigured.map(nc => ({ ...nc, tables: SOURCE_DEFS[nc.key]?.tables || [] })),
   });
 });
 
-// GET /source/:key/tables — every table in that legacy project with a row
-// count, regardless of what it's named. This is the "don't miss anything"
-// endpoint: it does not assume the table is called "entity" or anything else.
+// GET /source/:key/tables — the known table list for that project (from the
+// manual audit at build time) with a LIVE row count for each, fetched right
+// now. This is the "every table connected" endpoint — every table listed
+// here has a real, working GET /source/:key/table/:name/raw next to it.
 app.get('/source/:key/tables', async (req, res) => {
   const { key } = req.params;
   const { ready } = configuredSources([key]);
   const found = ready.find(r => r.key === key);
   if (!found) return res.status(404).json({ error: `Source "${key}" not found or not configured. See GET /sources.` });
 
-  try {
-    const { data, error } = await found.client.rpc('exec_sql_readonly', {
-      query: `select table_name, (xpath('/row/c/text()', query_to_xml(format('select count(*) c from public.%I', table_name), false, true, '')))[1]::text::int as rows
-              from information_schema.tables where table_schema='public' and table_type='BASE TABLE' order by rows desc nulls last`,
-    });
-    if (error) throw error;
-    res.json({ source: key, label: found.cfg.label, tables: data });
-  } catch (err) {
-    // Most Supabase projects don't have a generic SQL-exec RPC exposed to the
-    // API — that's expected, not a bug. Tell the caller plainly instead of a
-    // raw stack trace, and point at the one table this API already knows how
-    // to read directly.
-    res.status(501).json({
-      error: 'This project has no exec_sql_readonly RPC exposed, so a full table list isn\'t available over the API.',
-      detail: err.message,
-      fallback: `Use GET /source/${key}/raw to read the one table this API is configured for (${found.cfg.table}), or query the project directly via the Supabase SQL editor / MCP for a full table census.`,
-    });
+  const results = [];
+  for (const table of found.cfg.tables) {
+    try {
+      const { count, error } = await found.client.from(table).select('*', { count: 'exact', head: true });
+      if (error) throw error;
+      results.push({ table, live_row_count: count });
+    } catch (err) {
+      results.push({ table, error: err.message });
+    }
   }
+  res.json({ source: key, label: found.cfg.label, identity_table: found.cfg.identity.table, tables: results });
 });
 
-// GET /source/:key/raw?limit=50 — raw rows from that source's configured
-// business table, for manual inspection. Read-only, paginated internally.
-app.get('/source/:key/raw', async (req, res) => {
-  const { key } = req.params;
+// GET /source/:key/table/:table/raw?limit=50 — raw rows from ANY table in
+// that source's connected list (not just the identity table). Rejects any
+// table name not in the known list, since select('*') on an arbitrary
+// caller-supplied table name would otherwise let a request read anything
+// in the project regardless of what this API was meant to expose.
+app.get('/source/:key/table/:table/raw', async (req, res) => {
+  const { key, table } = req.params;
   const { ready } = configuredSources([key]);
   const found = ready.find(r => r.key === key);
   if (!found) return res.status(404).json({ error: `Source "${key}" not found or not configured. See GET /sources.` });
+  if (!found.cfg.tables.includes(table)) {
+    return res.status(404).json({ error: `"${table}" isn't in this source's connected table list.`, available: found.cfg.tables });
+  }
 
   const limit = Math.min(parseInt(req.query.limit, 10) || 50, 1000);
   try {
-    const rows = await fetchAll(found.client, found.cfg.table, found.cfg.select);
-    res.json({ source: key, label: found.cfg.label, table: found.cfg.table, total: rows.length, rows: rows.slice(0, limit) });
+    const rows = await fetchAll(found.client, table, '*');
+    res.json({ source: key, label: found.cfg.label, table, total: rows.length, rows: rows.slice(0, limit) });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
 });
 
-// GET /reconcile?only=gcrbiz,profiles — the main endpoint. Matches every row
-// in every configured legacy source against cyber check by google_place_id
-// first, normalized name second. Read-only.
+// GET /reconcile?only=gcrbiz,profiles — matches every row in each source's
+// IDENTITY table (the one business/entity table it makes sense to match by
+// name or place_id) against cyber check. The other connected tables
+// (photos, tags, menus, etc.) aren't matched here — they're per-row detail
+// tied to the identity table by its own key, browsable via /table/:name/raw.
 app.get('/reconcile', async (req, res) => {
   const only = req.query.only ? String(req.query.only).split(',').map(s => s.trim()).filter(Boolean) : null;
   try {
