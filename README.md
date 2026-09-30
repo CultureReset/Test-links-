@@ -1,75 +1,49 @@
-# gcr-data-reconciliation
+# Test-links-
 
-A small, standalone, **read-only** API. It never writes to any database —
-its only job is to connect to every legacy GCR Supabase project, match their
-data against the live `entity` table in cyber check, and report exactly
-what's there and whether it already exists in production.
+A small read-only API (package name `gcr-data-reconciliation`) that compares the old Gulf Coast Radar databases with the live one. The repo name does not describe it: it does not test links.
 
-This exists so that reconciliation doesn't require gcr-api-clean to
-permanently depend on five extra databases. Run this on demand, read the
-report, decide what's worth importing — then use a small, targeted,
-insert-only importer (same pattern as `import-legacy-menus.js` in
-gcr-api-clean) for anything actually worth pulling in.
+## What it is
 
-## Sources
+An on-demand report tool. It connects to each legacy Supabase project, matches their business rows against the live `entity` table in the "cyber check" database, and reports what already exists, what is missing, and which fields carry real content. The idea is to look at the report first, then import only what is worth keeping with a small insert-only importer elsewhere. Nothing in `server.js` or `lib/` writes to a database.
 
-| key | project | matched by |
-|---|---|---|
-| `gcr` | gulf coast radar | name only (no place_id column) |
-| `launchgcr` | launch gcr | name only |
-| `gcrbiz` | CultureReset's Project (`gcr_businesses` table) | `place_id` first, name fallback |
-| `profiles` | profiles (`businesses` table) | name only; dev/test rows auto-excluded |
+## How it works
 
-`dealorship` is intentionally not included — confirmed to hold nothing of
-value here.
+- `server.js` (Express 4, exports `app`, listens on `PORT` or 3000 when run directly). `vercel.json` deploys it as a Vercel Node function.
+- Every route except `/health` needs `Authorization: Bearer <token>`; if `RECONCILE_API_TOKEN` is unset the API answers 503.
+- Routes: `/health`, `/sources`, `/source/:key/tables`, `/source/:key/table/:table/raw`, `/reconcile` (with `?only=` to pick sources). The old README mentions `/source/:key/raw`, which the code no longer has.
+- `lib/sources.js` defines the sources from environment variables: `gcr` (gulf coast radar), `launchgcr`, `gcrbiz` (`gcr_businesses` table) and `profiles` (`businesses` table), plus the live destination. A source with no variables is reported as "not configured".
+- `lib/reconcile.js` matches by Google place id first and normalized name second (`lib/normalize.js`); `lib/fetchAll.js` pages through rows.
+- `/source/:key/tables` needs an `exec_sql_readonly` SQL function on the source project.
 
-Every source is optional. Leave a source's env vars unset and it's reported
-as "not configured" — nothing errors.
+## Run it
 
-## Setup
-
-```bash
+```sh
 npm install
-cp .env.example .env   # fill in the URL/key pairs you want connected
-npm start
+cp .env.example .env     # fill in the pairs you want connected
+npm start                # http://localhost:3000
+curl -H "Authorization: Bearer $RECONCILE_API_TOKEN" localhost:3000/reconcile
 ```
 
-Every request except `/health` requires `Authorization: Bearer <RECONCILE_API_TOKEN>`.
+Environment variable names (see `.env.example`): `GCR_SUPABASE_URL`, `GCR_SUPABASE_SERVICE_KEY`, `RECONCILE_API_TOKEN`, `LEGACY_GCR_URL`, `LEGACY_GCR_KEY`, `LEGACY_LAUNCHGCR_URL`, `LEGACY_LAUNCHGCR_KEY`, `LEGACY_CULTURERESET_URL`, `LEGACY_CULTURERESET_KEY`, `LEGACY_PROFILES_URL`, `LEGACY_PROFILES_KEY`, and optionally `PORT`. Not run here.
 
-## Endpoints
+## Status
 
-- `GET /health` — no auth, just confirms the service is up
-- `GET /sources` — which legacy projects are configured vs. missing credentials
-- `GET /reconcile` — the main endpoint. Matches every row in every configured
-  source against cyber check by `google_place_id` first, normalized business
-  name second. Returns, per source: total rows, how many matched (and how),
-  how many didn't, samples of unmatched/ambiguous names, and a census of
-  which fields actually carry content (description, photos, menu, etc.) —
-  so it's clear what's worth pulling in, not just whether a name matches.
-  - `?only=gcrbiz,profiles` — restrict to specific sources
-- `GET /source/:key/raw?limit=50` — raw rows from that source's configured
-  table, for manual spot-checking
-- `GET /source/:key/tables` — best-effort full table + row-count list for
-  that project. **This only works if the project has a Postgres function
-  named `exec_sql_readonly(query text)` exposed to its service role** —
-  Supabase's REST API (PostgREST) doesn't expose `information_schema` by
-  default, so a fresh project won't have this until one is added. Without
-  it, this endpoint returns a 501 explaining exactly that, plus a pointer to
-  `/source/:key/raw` as the fallback. (The full table-by-table audit across
-  all legacy projects was already done manually via direct SQL access
-  during initial discovery — this endpoint is for repeating that check
-  later without needing that access again.)
+In use as a small, complete one-purpose data-migration helper, badly named; `gcr-data-reconciliation` would describe it better.
 
-## Deploying
+## Where it fits
 
-Set as a Vercel project pointed at this repo; `vercel.json` is already
-configured. Set all the env vars from `.env.example` in the Vercel project
-settings.
+```mermaid
+flowchart LR
+  U[Operator with bearer token] --> R[Test-links- server.js<br/>/reconcile]
+  R -->|read only| L1[(Legacy: gulf coast radar)]
+  R -->|read only| L2[(Legacy: launch gcr)]
+  R -->|read only| L3[(Legacy: gcr_businesses, profiles)]
+  R -->|read only| LIVE[(Live: cyber check entity table)]
+  R --> REP[Match report]
+  REP -.-> API[gcr-api-clean import-legacy-menus.js pattern]
+```
 
-## Safety
+## Related repos
 
-- Every database connection is read-only in intent — nothing in this
-  codebase issues an `insert`, `update`, or `delete`.
-- Requires a bearer token on every route except `/health` — refuses to boot
-  the check if `RECONCILE_API_TOKEN` isn't set, rather than running open.
-- A source with missing credentials is skipped, never a hard error.
+- `gcr-api-clean`: the live API; this tool exists so it need not depend on the legacy databases, and follows the pattern of its `import-legacy-menus.js`.
+- `live-gcr-` and `cybercheck-links-`: still point at the legacy projects this tool reads.
