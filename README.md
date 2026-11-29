@@ -1,5 +1,7 @@
 # gcr-data-reconciliation
 
+> **Where this fits:** a one-off, read-only data tool from July 2026 for deciding which legacy Gulf Coast Radar records are worth importing into the live `cyber check` database that `gcr-api-clean` serves. It is an operator utility, not something a business owner or the Ghost box uses. (Repo name: `Test-links-`.)
+
 A small, standalone, **read-only** API. It never writes to any database —
 its only job is to connect to every legacy GCR Supabase project, match their
 data against the live `entity` table in cyber check, and report exactly
@@ -47,18 +49,10 @@ Every request except `/health` requires `Authorization: Bearer <RECONCILE_API_TO
   which fields actually carry content (description, photos, menu, etc.) —
   so it's clear what's worth pulling in, not just whether a name matches.
   - `?only=gcrbiz,profiles` — restrict to specific sources
-- `GET /source/:key/raw?limit=50` — raw rows from that source's configured
-  table, for manual spot-checking
-- `GET /source/:key/tables` — best-effort full table + row-count list for
-  that project. **This only works if the project has a Postgres function
-  named `exec_sql_readonly(query text)` exposed to its service role** —
-  Supabase's REST API (PostgREST) doesn't expose `information_schema` by
-  default, so a fresh project won't have this until one is added. Without
-  it, this endpoint returns a 501 explaining exactly that, plus a pointer to
-  `/source/:key/raw` as the fallback. (The full table-by-table audit across
-  all legacy projects was already done manually via direct SQL access
-  during initial discovery — this endpoint is for repeating that check
-  later without needing that access again.)
+- `GET /source/:key/tables` — live row counts for every table this API knows holds data in that project (listed in `lib/sources.js`: 46 for gulf coast radar, 16 for launch gcr, 15 for CultureReset's Project, 55 for profiles).
+- `GET /source/:key/table/:table/raw?limit=50` — raw rows from any of those tables, for manual spot-checking. The table name is checked against the known list before any query runs, so it cannot read an arbitrary table.
+
+`/reconcile` still matches only each source's one identity table; the other tables are per-row detail you browse with `raw`. (The older `/source/:key/raw` route and the `exec_sql_readonly` requirement are gone.)
 
 ## Deploying
 
