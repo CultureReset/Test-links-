@@ -1,75 +1,61 @@
-# gcr-data-reconciliation
+# Test-links- (gcr-data-reconciliation)
 
-A small, standalone, **read-only** API. It never writes to any database —
-its only job is to connect to every legacy GCR Supabase project, match their
-data against the live `entity` table in cyber check, and report exactly
-what's there and whether it already exists in production.
+**What it is.** A small standalone Node/Express API (package name `gcr-data-reconciliation`, 1.0.0) built to compare the data in several old Gulf Coast Radar (GCR) Supabase projects with the live CyberCheck `entity` table. The repo is named "Test-links-" but contains nothing about links.
 
-This exists so that reconciliation doesn't require gcr-api-clean to
-permanently depend on five extra databases. Run this on demand, read the
-report, decide what's worth importing — then use a small, targeted,
-insert-only importer (same pattern as `import-legacy-menus.js` in
-gcr-api-clean) for anything actually worth pulling in.
+**What it does.** For each configured legacy Supabase project it reads the business/identity table and tries to match every row to the live `entity` table, first by Google place id (where the source has one) and then by a normalized business name. It reports how many rows matched, how many did not, which fields carry real content, and lets you browse raw rows. The code never inserts, updates or deletes.
 
-## Sources
+**Status.** Working small tool, committed in two commits on 2026-07-26 and untouched since. I did not run it (it needs live Supabase credentials).
 
-| key | project | matched by |
-|---|---|---|
-| `gcr` | gulf coast radar | name only (no place_id column) |
-| `launchgcr` | launch gcr | name only |
-| `gcrbiz` | CultureReset's Project (`gcr_businesses` table) | `place_id` first, name fallback |
-| `profiles` | profiles (`businesses` table) | name only; dev/test rows auto-excluded |
+## Where it fits
 
-`dealorship` is intentionally not included — confirmed to hold nothing of
-value here.
+It sits next to the GCR and CyberCheck repos (for example `gcr-api-clean`, whose `import-legacy-menus.js` it says it shares a name normalizer with). It is a one-time data-cleanup helper for moving legacy GCR data into the live CyberCheck database. It does not touch Ghost, approvals, SMS or Paperclip.
 
-Every source is optional. Leave a source's env vars unset and it's reported
-as "not configured" — nothing errors.
+## How it works
 
-## Setup
+1. `server.js` (Express) adds a bearer-token check on every route except `/health`. If `RECONCILE_API_TOKEN` is unset it answers 503 and refuses to serve.
+2. `lib/sources.js` holds `SOURCE_DEFS`: four legacy projects, each with a URL/key env pair, one "identity" table (the table used for matching) and the list of tables found in a manual audit. Sources without both env vars are reported as "not configured". `destinationClient()` builds the client for the live CyberCheck database.
+3. `GET /reconcile` calls `lib/reconcile.js` `reconcileAll`: it loads every live `entity` row (slug, name, `google_place_id`) into two indexes, then for each source reads the identity table (`lib/fetchAll.js` pages 1,000 rows at a time) and counts matches by place id, by unique name, by ambiguous name, and no match. It also counts non-empty values per column (`lib/normalize.js` `hasContent`). Names are normalized by `normName` (lowercase, punctuation stripped, "llc", "inc", "co", "the" removed).
+4. `GET /source/:key/tables` returns live row counts for the known tables. `GET /source/:key/table/:table/raw?limit=N` returns raw rows, but only for tables on that source's known list (max 1,000 rows).
+
+| Source key | Project | Identity table | Matched by |
+|---|---|---|---|
+| `gcr` | gulf coast radar | `entity` | name |
+| `launchgcr` | launch gcr | `entity` | name |
+| `gcrbiz` | "CultureReset's Project" | `gcr_businesses` | place_id, then name |
+| `profiles` | profiles | `businesses` | name (test rows like "Test Biz" are excluded) |
+
+A fifth project, "dealorship", is deliberately left out (code comment: it holds nothing of value).
+
+## What's inside
+
+| Path | Contents |
+|---|---|
+| `server.js` | Express app, auth middleware, 5 routes: `/health`, `/sources`, `/reconcile`, `/source/:key/tables`, `/source/:key/table/:table/raw` |
+| `lib/sources.js` | source registry (about 45, 17, 15 and 55 known tables per source) and Supabase client setup |
+| `lib/reconcile.js` | matching and reporting |
+| `lib/normalize.js`, `lib/fetchAll.js` | name normalizer and paged reader |
+| `vercel.json` | deploys `server.js` with `@vercel/node`, all routes to it |
+| `.env.example` | variable names only |
+| `package.json` | dependencies `express`, `@supabase/supabase-js`; scripts `start` and `dev` both run `node server.js` |
+
+## Run / deploy
 
 ```bash
 npm install
-cp .env.example .env   # fill in the URL/key pairs you want connected
-npm start
+cp .env.example .env     # fill in the pairs you want
+npm start                # port from PORT, default 3000
 ```
 
-Every request except `/health` requires `Authorization: Bearer <RECONCILE_API_TOKEN>`.
+Env var names: `GCR_SUPABASE_URL`, `GCR_SUPABASE_SERVICE_KEY` (the older names `SUPABASE_URL` and `SUPABASE_SERVICE_KEY` also work), `RECONCILE_API_TOKEN`, `LEGACY_GCR_URL`/`LEGACY_GCR_KEY`, `LEGACY_LAUNCHGCR_URL`/`LEGACY_LAUNCHGCR_KEY`, `LEGACY_CULTURERESET_URL`/`LEGACY_CULTURERESET_KEY`, `LEGACY_PROFILES_URL`/`LEGACY_PROFILES_KEY`, `PORT`. Call with `Authorization: Bearer <RECONCILE_API_TOKEN>`. Deploy as a Vercel project. There are no tests.
 
-## Endpoints
+## Last month
 
-- `GET /health` — no auth, just confirms the service is up
-- `GET /sources` — which legacy projects are configured vs. missing credentials
-- `GET /reconcile` — the main endpoint. Matches every row in every configured
-  source against cyber check by `google_place_id` first, normalized business
-  name second. Returns, per source: total rows, how many matched (and how),
-  how many didn't, samples of unmatched/ambiguous names, and a census of
-  which fields actually carry content (description, photos, menu, etc.) —
-  so it's clear what's worth pulling in, not just whether a name matches.
-  - `?only=gcrbiz,profiles` — restrict to specific sources
-- `GET /source/:key/raw?limit=50` — raw rows from that source's configured
-  table, for manual spot-checking
-- `GET /source/:key/tables` — best-effort full table + row-count list for
-  that project. **This only works if the project has a Postgres function
-  named `exec_sql_readonly(query text)` exposed to its service role** —
-  Supabase's REST API (PostgREST) doesn't expose `information_schema` by
-  default, so a fresh project won't have this until one is added. Without
-  it, this endpoint returns a 501 explaining exactly that, plus a pointer to
-  `/source/:key/raw` as the fallback. (The full table-by-table audit across
-  all legacy projects was already done manually via direct SQL access
-  during initial discovery — this endpoint is for repeating that check
-  later without needing that access again.)
+No commits since 2026-11-07. The full history is two commits on 2026-07-26: the read-only reconciliation API for legacy GCR Supabase projects, then "wire up every populated table per source, not just the identity table". Other remote branches (not read): `claude/repo-code-analysis-y4n1k7`, `docs/product-readme`, `docs/repository-readme-overview`.
 
-## Deploying
+## Gaps and risks
 
-Set as a Vercel project pointed at this repo; `vercel.json` is already
-configured. Set all the env vars from `.env.example` in the Vercel project
-settings.
-
-## Safety
-
-- Every database connection is read-only in intent — nothing in this
-  codebase issues an `insert`, `update`, or `delete`.
-- Requires a bearer token on every route except `/health` — refuses to boot
-  the check if `RECONCILE_API_TOKEN` isn't set, rather than running open.
-- A source with missing credentials is skipped, never a hard error.
+- The old README said `/source/:key/tables` needs a Postgres function `exec_sql_readonly`. The code no longer does that; it counts rows on a hard-coded table list. This README follows the code.
+- The table lists are hard-coded from a one-time audit and can go stale.
+- Uses service-role Supabase keys and exposes raw business data behind one shared bearer token (compared with plain string equality). No rate limiting.
+- `/raw` fetches the whole table before slicing to `limit`, which is slow on large tables.
+- No tests. No secrets committed; `.env.example` holds names only.
