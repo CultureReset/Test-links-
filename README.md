@@ -73,3 +73,9 @@ settings.
 - Requires a bearer token on every route except `/health` — refuses to boot
   the check if `RECONCILE_API_TOKEN` isn't set, rather than running open.
 - A source with missing credentials is skipped, never a hard error.
+
+## API boundaries
+
+The Express entry point exposes a health check, source inventory and table inspection, and a reconciliation report. [lib/sources.js](lib/sources.js) defines which legacy projects and tables the reader knows about. [lib/normalize.js](lib/normalize.js) and [lib/reconcile.js](lib/reconcile.js) normalize and compare the returned rows.
+
+Use `GET /health` to check the HTTP process. Source and reconciliation requests require the configured bearer token and only work for sources with usable environment configuration. This API reports differences for review. Applying any reconciliation is a separate operation.
